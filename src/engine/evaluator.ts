@@ -1,16 +1,30 @@
+import axios from 'axios';
 import { MarketScanner } from '../services/market-scanner';
 import { ChainAnalyzer } from '../services/chain-analyzer';
 import { Notifier } from '../services/notifier';
-import { formatCurrency, formatMarketUrl, formatPolygonscanUrl, formatProfileUrl } from '../utils/formatters';
+import { formatCurrency, formatMarketUrl, formatPolygonscanUrl, formatPolygonscanTxUrl, formatProfileUrl } from '../utils/formatters';
 
 export interface ClobTrade {
     price: string;
     size: string;
     side: string;
-    maker: string;
-    taker: string;
+    maker?: string;
+    taker?: string;
+    transaction_hash?: string;
+    event_type?: string;
     asset_id: string; // The conditionId on Polymarket
     timestamp?: number;
+}
+
+export interface OnChainTradeEvent {
+    wallet: string;
+    assetId: string;
+    amount: number;
+    side: string;
+    outcomeLabel: string;
+    marketQuestion: string;
+    slug: string;
+    transactionHash: string;
 }
 
 export class Evaluator {
@@ -21,65 +35,42 @@ export class Evaluator {
         private chainAnalyzer: ChainAnalyzer,
         private notifier: Notifier
     ) {
-        this.minBetSize = parseInt(process.env.MIN_BET_SIZE || '50000', 10);
+        this.minBetSize = parseInt(process.env.MIN_BET_SIZE || '30000', 10);
     }
 
-    async processTrade(tradeList: ClobTrade[]): Promise<void> {
-        for (const trade of tradeList) {
-            if (!trade.asset_id || !trade.price || !trade.size) continue;
+    async processOnChainTrade(event: OnChainTradeEvent): Promise<void> {
+        try {
+            console.log(`[Evaluator] 🎯 DISPATCHING: ON-CHAIN WHALE BUY on ${event.marketQuestion}`);
 
-            // 1. Check if the market is monitored (Political/War)
-            if (!this.scanner.isMonitored(trade.asset_id)) {
-                continue;
-            }
+            // 1. CHECK FRESHNESS synchronously before alerting
+            const isFresh = await this.chainAnalyzer.isWalletFresh(event.wallet);
 
-            const price = parseFloat(trade.price);
-            const size = parseFloat(trade.size);
+            // 2. DISPATCH ALERT
+            await this.dispatchOnChainAlert(event, isFresh);
 
-            if (isNaN(price) || isNaN(size)) continue;
-
-            // 2. Calculate absolute USD value of the bet
-            const betSizeUsd = price * size;
-
-            // 3. Check threshold
-            if (betSizeUsd >= this.minBetSize) {
-                console.log(`[Evaluator] Detected large bet! Size: $${betSizeUsd.toFixed(2)} on asset: ${trade.asset_id}`);
-
-                // Let's figure out who the active trader is. 
-                // In CLOB, the taker is usually the one crossing the spread (making the active bet).
-                const executingWallet = trade.taker || trade.maker;
-
-                if (!executingWallet) continue;
-
-                // 4. Check on-chain if wallet is "fresh"
-                const isFresh = await this.chainAnalyzer.isWalletFresh(executingWallet);
-
-                if (isFresh) {
-                    console.log(`[Evaluator] 🎯 FRESH WALLET WHALE DETECTED: ${executingWallet}`);
-                    await this.dispatchAlert(trade, betSizeUsd, executingWallet);
-                } else {
-                    console.log(`[Evaluator] Wallet ${executingWallet} is active but NOT fresh. Ignoring.`);
-                }
-            }
+        } catch (err: any) {
+            console.error('[Evaluator] Error processing on-chain trade:', err.message);
         }
     }
 
-    private async dispatchAlert(trade: ClobTrade, betSizeUsd: number, wallet: string) {
-        const slug = this.scanner.getSlug(trade.asset_id);
+    private async dispatchOnChainAlert(event: OnChainTradeEvent, isFresh: boolean) {
+        const title = isFresh ? '🚨 **WHALE ALERT: FRESH WALLET** 🚨' : '🚨 **WHALE ALERT** 🚨';
 
-        // We try to determine direction, but purely based on ClobTrade side:
-        // "BUY" usually means buying "Yes" shares if price is typical. 
-        // To be perfectly accurate we'd need outcome details, but side + price gives a hint.
-        const direction = trade.side === 'BUY' ? 'Bought' : 'Sold';
-        const priceFormatted = parseFloat(trade.price).toFixed(3);
+        // Ensure assetId has a corresponding conditionId for the market URL
+        const conditionId = this.scanner.getConditionId(event.assetId) || event.assetId;
 
-        const message = `🚨 **WHALE ALERT: FRESH WALLET** 🚨\n\n` +
-            `💰 **Size:** ${formatCurrency(betSizeUsd)}\n` +
-            `📈 **Trade:** ${direction} shares at ¢${(parseFloat(trade.price) * 100).toFixed(1)}\n` +
-            `🔗 **Market:** [Polymarket Link](${formatMarketUrl(trade.asset_id, slug)})\n\n` +
-            `👤 **Profile:** [View User](${formatProfileUrl(wallet)})\n` +
-            `🌐 **Wallet:** [Polygonscan](${formatPolygonscanUrl(wallet)})\n` +
-            `\n_Reason: >$50k bet on monitored Political/War market by a wallet with < 5 txs._`;
+        const walletSection = `👤 **Trader:** \`${event.wallet}\`\n` +
+            `🌐 **Wallet:** [Polygonscan](${formatPolygonscanUrl(event.wallet)})\n` +
+            `🛡️ **Freshness:** ${isFresh ? '✅ New Wallet (<5 txs)' : '⚠️ Active Wallet (>5 txs)'}\n` +
+            `🔗 **Transaction:** [View on Polygonscan](${formatPolygonscanTxUrl(event.transactionHash)})`;
+
+        const message = `${title}\n\n` +
+            `💰 **Size:** ${formatCurrency(event.amount)}\n` +
+            `🎯 **Bet:** Bought **${event.outcomeLabel.toUpperCase()}**\n` +
+            `📈 **Market:** ${event.marketQuestion}\n` +
+            `🔗 **Link:** [View on Polymarket](${formatMarketUrl(conditionId, event.slug)})\n\n` +
+            walletSection +
+            `\n\n_Reason: >$${this.minBetSize} On-Chain Trade Detected._`;
 
         await this.notifier.sendAlert(message);
     }

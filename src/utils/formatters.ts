@@ -14,6 +14,10 @@ export function formatPolygonscanUrl(address: string): string {
   return `https://polygonscan.com/address/${address}`;
 }
 
+export function formatPolygonscanTxUrl(txHash: string): string {
+  return `https://polygonscan.com/tx/${txHash}`;
+}
+
 export function formatCurrency(amount: number): string {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
