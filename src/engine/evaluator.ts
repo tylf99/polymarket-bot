@@ -17,7 +17,8 @@ export interface ClobTrade {
 }
 
 export interface OnChainTradeEvent {
-    wallet: string;
+    wallet: string; // The Proxy account
+    signer: string; // The transaction sender
     assetId: string;
     amount: number;
     side: string;
@@ -38,19 +39,32 @@ export class Evaluator {
         this.minBetSize = parseInt(process.env.MIN_BET_SIZE || '30000', 10);
     }
 
-    async processOnChainTrade(event: OnChainTradeEvent): Promise<void> {
+    public async evaluate(event: OnChainTradeEvent) {
         try {
-            console.log(`[Evaluator] 🎯 DISPATCHING: ON-CHAIN WHALE BUY on ${event.marketQuestion}`);
+            if (event.amount >= this.minBetSize) {
+                console.log(`[Evaluator] High value trade detected: ${formatCurrency(event.amount)}`);
 
-            // 1. CHECK FRESHNESS synchronously before alerting
-            const isFresh = await this.chainAnalyzer.isWalletFresh(event.wallet);
+                // Resolve the real owner EOA of the proxy wallet
+                const realOwner = await this.chainAnalyzer.getOwnerOfProxy(event.wallet);
+                console.log(`[Evaluator] Proxy ${event.wallet} resolved to Owner EOA: ${realOwner}`);
 
-            // 2. DISPATCH ALERT
-            await this.dispatchOnChainAlert(event, isFresh);
+                const isFresh = await this.chainAnalyzer.isWalletFresh(realOwner);
 
+                // Update the event with the resolved signer for the notification
+                const enrichedEvent = {
+                    ...event,
+                    signer: realOwner
+                };
+
+                await this.dispatchOnChainAlert(enrichedEvent, isFresh);
+            }
         } catch (err: any) {
             console.error('[Evaluator] Error processing on-chain trade:', err.message);
         }
+    }
+
+    async getSignerFromHash(txHash: string): Promise<string | null> {
+        return this.chainAnalyzer.getSenderFromHash(txHash);
     }
 
     private async dispatchOnChainAlert(event: OnChainTradeEvent, isFresh: boolean) {
@@ -59,9 +73,10 @@ export class Evaluator {
         // Ensure assetId has a corresponding conditionId for the market URL
         const conditionId = this.scanner.getConditionId(event.assetId) || event.assetId;
 
-        const walletSection = `👤 **Trader:** \`${event.wallet}\`\n` +
-            `🌐 **Wallet:** [Polygonscan](${formatPolygonscanUrl(event.wallet)})\n` +
-            `🛡️ **Freshness:** ${isFresh ? '✅ New Wallet (<5 txs)' : '⚠️ Active Wallet (>5 txs)'}\n` +
+        const walletSection = `👤 **Trader (Signer):** [${event.signer}](${formatPolygonscanUrl(event.signer)})\n` +
+            `🤖 **Proxy (Polymarket):** [${event.wallet}](${formatPolygonscanUrl(event.wallet)})\n` +
+            `🌐 **Profiles:** [Polymarket Profile](${formatProfileUrl(event.wallet)}) | [Poly.me](https://poly.me/${event.wallet})\n` +
+            `🛡️ **Freshness:** ${isFresh ? '✅ New to Polymarket (<5 trades)' : '⚠️ Established Trader (>5 trades)'}\n` +
             `🔗 **Transaction:** [View on Polygonscan](${formatPolygonscanTxUrl(event.transactionHash)})`;
 
         const message = `${title}\n\n` +

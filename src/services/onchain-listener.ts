@@ -123,14 +123,19 @@ export class OnChainListener {
                     const marketQuestion = this.scanner.getQuestion(assetId) || 'Unknown Market';
                     const slug = this.scanner.getSlug(this.scanner.getConditionId(assetId) || '') || '';
 
+                    // Capture the human signer (gas payer/relayer)
+                    const signer = await this.evaluator.getSignerFromHash(event.transactionHash);
+
                     console.log(`\n🚨 LIVE ON-CHAIN WHALE TRADE`);
-                    console.log(`Wallet: ${wallet}`);
+                    console.log(`Wallet (Proxy): ${wallet}`);
+                    console.log(`Signer (Human): ${signer || 'Unknown'}`);
                     console.log(`Market: ${marketQuestion}`);
                     console.log(`Action: Bought $${amount.toFixed(2)} of ${outcomeLabel}`);
                     console.log(`TxHash: ${event.transactionHash}\n`);
 
-                    await this.evaluator.processOnChainTrade({
+                    await this.evaluator.evaluate({
                         wallet,
+                        signer: signer || wallet,
                         assetId,
                         amount,
                         side,
